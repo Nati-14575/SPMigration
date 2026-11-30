@@ -224,6 +224,8 @@ namespace SPMigration.Controllers
         /// Authenticates a SharePoint user, finds the tasks assigned to them (or to their groups) and migrates the record of each task.
         /// runType Internal: tasks from Internal_Records_Associated_Task filtered by recordType (Record, CC, ForYourRef; comma-separate several),
         /// migrated as User_Records. runType External: tasks from Incoming_Record_Associated_Task (recordType is ignored), migrated as incoming folders.
+        /// runType Outgoing: the Outgoing records the user created (User_Records with Author = the user, Record_Type = Outgoing, Status = Sent;
+        /// recordType is ignored and no tasks are read), migrated as User_Records.
         /// dryRun=true (default) only lists the ids. limit migrates only the first N ids (0 = all). Optional mapping.json as multipart file.
         /// </summary>
         [HttpPost("migrate-by-user")]
@@ -240,11 +242,12 @@ namespace SPMigration.Controllers
                 return BadRequest(new { error = "username and password are required." });
 
             var external = runType?.Trim().Equals("External", StringComparison.OrdinalIgnoreCase) == true;
-            if (!external && runType?.Trim().Equals("Internal", StringComparison.OrdinalIgnoreCase) != true)
-                return BadRequest(new { error = "runType must be \"Internal\" or \"External\"." });
+            var outgoing = runType?.Trim().Equals("Outgoing", StringComparison.OrdinalIgnoreCase) == true;
+            if (!external && !outgoing && runType?.Trim().Equals("Internal", StringComparison.OrdinalIgnoreCase) != true)
+                return BadRequest(new { error = "runType must be \"Internal\", \"External\" or \"Outgoing\"." });
 
             List<string>? types = null;
-            if (!external)
+            if (!external && !outgoing)
             {
                 var allowed = new[] { "Record", "CC", "ForYourRef" };
                 types = new List<string>();
@@ -265,7 +268,9 @@ namespace SPMigration.Controllers
 
             try
             {
-                var scan = await _migrationService.FindRecordsForUserAsync(username, password, null, external, types);
+                var scan = outgoing
+                    ? await _migrationService.FindOutgoingRecordsForUserAsync(username, password, null)
+                    : await _migrationService.FindRecordsForUserAsync(username, password, null, external, types);
                 var totalFound = scan.Ids.Count;
                 if (limit > 0) scan.Ids = scan.Ids.Take(limit).ToList();
                 if (dryRun || scan.Ids.Count == 0) return Ok(new { dryRun, totalFound, scan });

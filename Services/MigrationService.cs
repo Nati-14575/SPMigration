@@ -448,10 +448,35 @@ public class MigrationService
         };
     }
 
+    /// <summary>
+    /// The Outgoing records the user created: User_Records items whose Author is the user, not deleted, Record_Type = Outgoing, Status = Sent.
+    /// </summary>
+    public async Task<UserTaskScanResult> FindOutgoingRecordsForUserAsync(string username, string password, string? domain)
+    {
+        var list = _configuration["SharePoint:RecordsListName"] ?? "User_Records";
+        var (itemCount, outgoing, notSent, ids) = await _sharePointService.GetOutgoingRecordIdsCreatedByUserAsync(username, password, domain, list);
+        _logger.LogInformation("[by-user] {User}: {Items} record(s) created on {List}, {Outgoing} Outgoing, {NotSent} not Sent -> {Ready} to migrate",
+            username, itemCount, list, outgoing, notSent, ids.Count);
+        return new UserTaskScanResult
+        {
+            User = username,
+            RunType = "Outgoing",
+            Source = list,
+            TaskCount = itemCount,
+            OutgoingCount = outgoing,
+            NotSent = notSent,
+            Ids = ids
+        };
+    }
+
     public Task RunMigrationForUserScanAsync(UserTaskScanResult scan, List<UserMapping>? userMappings) =>
-        scan.RunType == "External"
-            ? RunIncomingForFolderIdsAsync(scan.Ids, userMappings)
-            : RunMigrationForRecordIdsAsync(scan.Ids.Select(i => i.ToString()).ToList(), userMappings, fromUserTasks: true);
+        scan.RunType switch
+        {
+            "External" => RunIncomingForFolderIdsAsync(scan.Ids, userMappings),
+            // Outgoing ids are User_Records item ids, like user-records-by-ids (not task RecordIDs).
+            "Outgoing" => RunMigrationForRecordIdsAsync(scan.Ids.Select(i => i.ToString()).ToList(), userMappings),
+            _ => RunMigrationForRecordIdsAsync(scan.Ids.Select(i => i.ToString()).ToList(), userMappings, fromUserTasks: true)
+        };
 
     public async Task RunMigrationForRecordIdsDocLibraryAsync(
         int startId,

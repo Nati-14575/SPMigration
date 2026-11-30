@@ -908,44 +908,10 @@ public class SharePointService
     public async Task<(int TaskCount, List<int> RecordIds)> GetRecordIdsAssignedToUserAsync(
         string username, string password, string? domain, string listTitle, IReadOnlyList<string>? types)
     {
-        // "DOMAIN\\user" or "user@domain" in the username wins over the separate domain field.
-        var user = username.Trim();
-        var dom = string.IsNullOrWhiteSpace(domain) ? _defaultDomain : domain.Trim();
-        if (user.Contains('\\')) { var parts = user.Split('\\', 2); dom = parts[0]; user = parts[1]; }
-        // A UPN (user@domain) is sent as the user name with no separate domain; adding one makes NTLM fail.
-        else if (user.Contains('@')) dom = null;
+        var (client, digest) = await OpenUserSessionAsync(username, password, domain);
+        using var clientScope = client;
 
-        var handler = new HttpClientHandler { Credentials = new NetworkCredential(user, password, dom) };
-        if (!_rejectUnauthorized)
-            handler.ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator;
-        using var client = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(10) };
-
-        // 1) Authenticate: only the user's own credentials can read their identity.
-        using (var me = new HttpRequestMessage(HttpMethod.Get, $"{_siteUrl}/_api/web/currentuser"))
-        {
-            me.Headers.Add("Accept", "application/json;odata=nometadata");
-            using var meResp = await client.SendAsync(me);
-            if (meResp.StatusCode == HttpStatusCode.Unauthorized)
-                throw new UnauthorizedAccessException(
-                    $"SharePoint rejected the username or password (401) for user '{user}', domain '{dom}'. " +
-                    $"Challenge: {string.Join(", ", meResp.Headers.WwwAuthenticate.Select(h => h.Scheme))}. " +
-                    "Try DOMAIN\\user, or user@upn with an empty domain.");
-            meResp.EnsureSuccessStatusCode();
-        }
-
-        // 2) Digest for the POSTs.
-        string digest;
-        using (var ctx = new HttpRequestMessage(HttpMethod.Post, $"{_siteUrl}/_api/contextinfo"))
-        {
-            ctx.Headers.Add("Accept", "application/json;odata=verbose");
-            using var ctxResp = await client.SendAsync(ctx);
-            ctxResp.EnsureSuccessStatusCode();
-            using var ctxDoc = JsonDocument.Parse(await ctxResp.Content.ReadAsStringAsync());
-            digest = ctxDoc.RootElement.GetProperty("d").GetProperty("GetContextWebInformation")
-                .GetProperty("FormDigestValue").GetString()!;
-        }
-
-        // 3) Tasks assigned to the user (or one of their groups), optionally of the given record types.
+        // Tasks assigned to the user (or one of their groups), optionally of the given record types.
         var typeField = string.IsNullOrEmpty(_taskRecordTypeField) ? null : _taskRecordTypeField;
         var useTypes = typeField != null && types is { Count: > 0 };
         string Eq(string t) =>
@@ -960,6 +926,118 @@ public class SharePointService
             $"<View><Query><OrderBy><FieldRef Name='ID' Ascending='FALSE'/></OrderBy><Where>{where}</Where></Query>" +
             "<RowLimit Paged=\"TRUE\">5000</RowLimit>" +
             "<ViewFields><FieldRef Name='Id' /><FieldRef Name='RecordID' /></ViewFields></View>";
+
+        var taskCount = 0;
+        var noRecordId = 0;
+        var ids = new SortedSet<int>();
+        await ReadListRowsAsync(client, digest, listTitle, viewXml, r =>
+        {
+            taskCount++;
+            var recordId = ParseLooseInt(r, "RecordID");
+            if (recordId is null or <= 0) { noRecordId++; return; }
+            ids.Add(recordId.Value);
+        });
+
+        if (noRecordId > 0)
+            Console.WriteLine($"[by-user] {listTitle}: {noRecordId} task(s) have no RecordID and were left out.");
+        return (taskCount, ids.ToList());
+    }
+
+    /// <summary>
+    /// Authenticates <paramref name="username"/> against SharePoint (NTLM) and returns the ids of the items of <paramref name="listTitle"/>
+    /// (User_Records) that the user created (Author) and that are not deleted, with Record_Type = Outgoing: the letters the user sent.
+    /// Only Sent items can be migrated, so the others are counted in NotSent and left out of RecordIds.
+    /// Throws UnauthorizedAccessException when the credentials are rejected.
+    /// </summary>
+    public async Task<(int ItemCount, int OutgoingCount, int NotSent, List<int> RecordIds)> GetOutgoingRecordIdsCreatedByUserAsync(
+        string username, string password, string? domain, string listTitle)
+    {
+        var (client, digest) = await OpenUserSessionAsync(username, password, domain);
+        using var clientScope = client;
+
+        // The same query the SharePoint list view sends for "my records": created by the current user, not deleted.
+        // Record_Type and Status are read from the rows (a choice column; no guess about how CAML compares it).
+        const string viewXml =
+            "<View><Query><OrderBy><FieldRef Name='ID' Ascending='FALSE'/></OrderBy><Where><And>" +
+            "<Eq><FieldRef Name='Author' LookupId='TRUE' /><Value Type='Integer'><UserID/></Value></Eq>" +
+            "<Eq><FieldRef Name='Is_Deleted'/><Value Type='Boolean'>0</Value></Eq>" +
+            "</And></Where></Query><RowLimit Paged=\"TRUE\">1000</RowLimit>" +
+            "<ViewFields><FieldRef Name='Id' /><FieldRef Name='Record_Type' /><FieldRef Name='Status' /></ViewFields></View>";
+
+        var itemCount = 0;
+        var outgoing = 0;
+        var notSent = 0;
+        var ids = new SortedSet<int>();
+        await ReadListRowsAsync(client, digest, listTitle, viewXml, r =>
+        {
+            itemCount++;
+            if (!string.Equals((r.GetStringSafe("Record_Type") ?? "").Trim(), "Outgoing", StringComparison.OrdinalIgnoreCase)) return;
+            var id = ParseLooseInt(r, "ID");
+            if (id is null or <= 0) return;
+            outgoing++;
+            if (!string.Equals((r.GetStringSafe("Status") ?? "").Trim(), "Sent", StringComparison.OrdinalIgnoreCase)) { notSent++; return; }
+            ids.Add(id.Value);
+        });
+
+        Console.WriteLine($"[by-user] {listTitle}: {itemCount} item(s) created by the user, {outgoing} Outgoing, {notSent} of them not Sent.");
+        return (itemCount, outgoing, notSent, ids.ToList());
+    }
+
+    /// <summary>
+    /// A client that carries the user's own credentials, and a form digest for POSTs. The caller disposes the client.
+    /// Throws UnauthorizedAccessException when SharePoint rejects the credentials.
+    /// </summary>
+    private async Task<(HttpClient Client, string Digest)> OpenUserSessionAsync(string username, string password, string? domain)
+    {
+        // "DOMAIN\\user" or "user@domain" in the username wins over the separate domain field.
+        var user = username.Trim();
+        var dom = string.IsNullOrWhiteSpace(domain) ? _defaultDomain : domain.Trim();
+        if (user.Contains('\\')) { var parts = user.Split('\\', 2); dom = parts[0]; user = parts[1]; }
+        // A UPN (user@domain) is sent as the user name with no separate domain; adding one makes NTLM fail.
+        else if (user.Contains('@')) dom = null;
+
+        var handler = new HttpClientHandler { Credentials = new NetworkCredential(user, password, dom) };
+        if (!_rejectUnauthorized)
+            handler.ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator;
+        var client = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(10) };
+        try
+        {
+            // 1) Authenticate: only the user's own credentials can read their identity.
+            using (var me = new HttpRequestMessage(HttpMethod.Get, $"{_siteUrl}/_api/web/currentuser"))
+            {
+                me.Headers.Add("Accept", "application/json;odata=nometadata");
+                using var meResp = await client.SendAsync(me);
+                if (meResp.StatusCode == HttpStatusCode.Unauthorized)
+                    throw new UnauthorizedAccessException(
+                        $"SharePoint rejected the username or password (401) for user '{user}', domain '{dom}'. " +
+                        $"Challenge: {string.Join(", ", meResp.Headers.WwwAuthenticate.Select(h => h.Scheme))}. " +
+                        "Try DOMAIN\\user, or user@upn with an empty domain.");
+                meResp.EnsureSuccessStatusCode();
+            }
+
+            // 2) Digest for the POSTs.
+            using var ctx = new HttpRequestMessage(HttpMethod.Post, $"{_siteUrl}/_api/contextinfo");
+            ctx.Headers.Add("Accept", "application/json;odata=verbose");
+            using var ctxResp = await client.SendAsync(ctx);
+            ctxResp.EnsureSuccessStatusCode();
+            using var ctxDoc = JsonDocument.Parse(await ctxResp.Content.ReadAsStringAsync());
+            var digest = ctxDoc.RootElement.GetProperty("d").GetProperty("GetContextWebInformation")
+                .GetProperty("FormDigestValue").GetString()!;
+            return (client, digest);
+        }
+        catch
+        {
+            client.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Runs <paramref name="viewXml"/> on the list through RenderListDataAsStream and hands every row to <paramref name="onRow"/>,
+    /// following ListData.NextHref until it is empty.
+    /// </summary>
+    private async Task ReadListRowsAsync(HttpClient client, string digest, string listTitle, string viewXml, Action<JsonElement> onRow)
+    {
         var body = JsonSerializer.Serialize(new
         {
             parameters = new { RenderOptions = 7, ViewXml = viewXml }
@@ -967,9 +1045,7 @@ public class SharePointService
 
         var baseUrl = $"{_siteUrl}/_api/web/lists/getbytitle('{listTitle}')/RenderListDataAsStream";
         var nextHref = "";
-        var taskCount = 0;
-        var noRecordId = 0;
-        var ids = new SortedSet<int>();
+        var rowCount = 0;
         var seenHrefs = new HashSet<string>();
 
         do
@@ -982,32 +1058,26 @@ public class SharePointService
             var text = await resp.Content.ReadAsStringAsync();
             if (!resp.IsSuccessStatusCode)
                 throw new InvalidOperationException(
-                    $"SharePoint could not list tasks of '{listTitle}' ({(int)resp.StatusCode}): {text[..Math.Min(300, text.Length)]}");
+                    $"SharePoint could not list items of '{listTitle}' ({(int)resp.StatusCode}): {text[..Math.Min(300, text.Length)]}");
 
             using var doc = JsonDocument.Parse(text);
             var root = doc.RootElement;
             if (!root.TryGetProperty("ListData", out var listData) && root.TryGetProperty("d", out var d))
                 d.TryGetProperty("ListData", out listData);
             if (listData.ValueKind != JsonValueKind.Object || !listData.TryGetProperty("Row", out var rows))
-                throw new InvalidOperationException($"Unexpected answer listing tasks of '{listTitle}': {text[..Math.Min(300, text.Length)]}");
+                throw new InvalidOperationException($"Unexpected answer listing items of '{listTitle}': {text[..Math.Min(300, text.Length)]}");
 
             foreach (var r in rows.EnumerateArray())
             {
-                taskCount++;
-                var recordId = ParseLooseInt(r, "RecordID");
-                if (recordId is null or <= 0) { noRecordId++; continue; }
-                ids.Add(recordId.Value);
+                rowCount++;
+                onRow(r);
             }
 
             nextHref = listData.TryGetProperty("NextHref", out var nh) && nh.ValueKind == JsonValueKind.String ? nh.GetString() ?? "" : "";
-            Console.WriteLine($"[by-user] {listTitle}: {taskCount} task(s) so far, {ids.Count} record(s){(nextHref.Length > 0 ? ", next page..." : ".")}");
+            Console.WriteLine($"[by-user] {listTitle}: {rowCount} item(s) so far{(nextHref.Length > 0 ? ", next page..." : ".")}");
             // Guard against a server that keeps answering with the same link.
             if (nextHref.Length > 0 && !seenHrefs.Add(nextHref)) break;
         } while (nextHref.Length > 0);
-
-        if (noRecordId > 0)
-            Console.WriteLine($"[by-user] {listTitle}: {noRecordId} task(s) have no RecordID and were left out.");
-        return (taskCount, ids.ToList());
     }
 
     /// <summary>Summaries of every folder under Records/Incoming, fetched in one call.</summary>
