@@ -143,6 +143,7 @@ public class IamGroupSyncService
                 if (mr.Key == null || !byKey.TryGetValue(mr.Key, out var r)) continue;
                 r.MemberStatus = mr.Status; r.MembersSent = mr.MembersSent; r.MemberReason = mr.Reason;
                 r.Warnings.AddRange(mr.Warnings);
+                if (mr.Call != null) r.Calls.Add(mr.Call);
             }
         }
 

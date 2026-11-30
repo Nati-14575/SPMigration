@@ -88,6 +88,10 @@ namespace SPMigration.Models
         public string? Response { get; set; }
         public List<string> Warnings { get; set; } = new();
         public double DurationSeconds { get; set; }
+        /// <summary>The assign-users call that was made (real runs only). Not written here: the request and reply are already in
+        /// Requests and Response; iam-groups-with-members copies it into the group's own Calls.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public IamCallTrace? Call { get; set; }
     }
 
     public class IamGroupMembersReport

@@ -174,11 +174,15 @@ public class IamGroupMembersService
     {
         var sw = Stopwatch.StartNew();
         var result = p.Result;
+        var url = p.Request!.Url!;
+        var bodyJson = ApiService.ToJson(p.Request.Body);
         try
         {
-            var (ok, status, body) = await _api.SendJsonAsync(method, p.Request!.Url!, p.Request.Body);
+            var (ok, status, body) = await _api.SendJsonAsync(method, url, p.Request.Body);
             result.HttpStatus = status;
             result.Response = body.Length > MaxResponseChars ? body[..MaxResponseChars] : body; // may name unknown usernames
+            result.Call = new IamCallTrace("AssignUsers", method.Method, url, bodyJson, status, result.Response);
+            _logger.LogInformation("[iam] {Method} {Url} body={Body} -> {Status} {Response}", method.Method, url, bodyJson, status, result.Response);
             if (ok)
             {
                 result.Status = "Updated";
@@ -200,6 +204,7 @@ public class IamGroupMembersService
             result.Stage = IamGroupMemberStages.Send;
             result.Category = IamGroupMemberFailures.IamRequestError;
             result.Reason = ex.Message;
+            result.Call = new IamCallTrace("AssignUsers", method.Method, url, bodyJson, null, ex.Message);
         }
         finally { result.DurationSeconds += sw.Elapsed.TotalSeconds; }
     }
