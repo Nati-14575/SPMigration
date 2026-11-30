@@ -32,6 +32,9 @@ namespace SPMigration.Models
         public const string CreateRequestError = "CreateRequestError";
     }
 
+    /// <summary>A group as the IAM group list returns it (what the position update needs). HasParentField: the list shows the parent.</summary>
+    public record IamExistingGroup(string? Id, string? Key, LocalizedName? Name, string? UnitId, string? PositionId, string? ParentGroupId, bool HasParentField);
+
     /// <summary>One group of GroupsList.json: its position, the create call, and what happened to its members.</summary>
     public class IamGroupSyncResult
     {
@@ -43,6 +46,13 @@ namespace SPMigration.Models
         /// <summary>"Mapping" or "PathName": where PositionName came from.</summary>
         public string? PositionSource { get; set; }
         public string? PositionId { get; set; }
+        /// <summary>Groups IAM already has: the group's id, from the IAM group list.</summary>
+        public string? GroupId { get; set; }
+        /// <summary>Groups IAM already has: the position the group had before this run.</summary>
+        public string? PreviousPositionId { get; set; }
+        /// <summary>Groups IAM already has: Updated | Unchanged | Failed | DryRun. Null for groups this run creates (they get the position when created).</summary>
+        public string? PositionUpdate { get; set; }
+        public string? PositionUpdateReason { get; set; }
         /// <summary>Created | Exists | Failed | Skipped | DryRun</summary>
         public string Status { get; set; } = string.Empty;
         public string? Category { get; set; }
@@ -70,6 +80,14 @@ namespace SPMigration.Models
         /// <summary>Dry run only: groups that passed every check and would be created. Created + Exists + Ready + Failed + Skipped = Total.</summary>
         public int Ready { get; set; }
         public Dictionary<string, int> ProblemSummary { get; set; } = new();
+        /// <summary>Position updates of the groups IAM already has, per PositionUpdate value (Updated, Unchanged, Failed, DryRun).</summary>
+        public Dictionary<string, int> PositionUpdates { get; set; } = new();
+        /// <summary>The IAM group list call (made once, when the first group that IAM already has is reached).</summary>
+        public IamCallTrace? GroupListCall { get; set; }
+        /// <summary>Groups read from the IAM group list.</summary>
+        public int? GroupsInIam { get; set; }
+        /// <summary>Why the group list could not be used, or why it may be incomplete (paged answer).</summary>
+        public string? GroupListProblem { get; set; }
         public List<IamGroupSyncResult> Results { get; set; } = new();
         /// <summary>The member step in full (its own report and retry file are written on a real run).</summary>
         public IamGroupMembersReport? Members { get; set; }

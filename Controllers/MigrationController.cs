@@ -676,7 +676,8 @@ namespace SPMigration.Controllers
         /// Creates every group in IAM and adds their AD members (multipart/form-data). Fields: dryRun (default true), download,
         /// groupList = the GroupsList.json array as JSON text, mapping = the optional mapping file ([ { "prevUserName", "currentUserName" } ]).
         /// Position per group: the mapping of the last segment of its path is looked up in IAM first, else that segment itself.
-        /// Groups IAM already has are not failures and still get their members. The unit is IamGroups:UnitId from appsettings.json.
+        /// Groups IAM already has are not failures and still get their members; their position is set to the one looked up
+        /// (PUT IamGroups:UpdateGroupUrl, found through IamGroups:GroupListUrl). The unit is IamGroups:UnitId from appsettings.json.
         /// dryRun=true sends nothing; the report shows positions and members.
         /// </summary>
         [HttpPost("iam-groups-with-members")]
