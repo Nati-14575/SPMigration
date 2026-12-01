@@ -20,6 +20,7 @@ builder.Services.AddSingleton<MigrationService>();
 builder.Services.AddTransient<IamGroupMigrationService>();
 builder.Services.AddTransient<IamGroupMembersService>();
 builder.Services.AddTransient<IamPositionResolver>();
+builder.Services.AddTransient<UserAssetMigrationService>();
 builder.Services.AddTransient<IamGroupSyncService>();
 
 var app = builder.Build();

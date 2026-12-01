@@ -747,6 +747,46 @@ namespace SPMigration.Controllers
             }
         }
         /// <summary>
+        /// Migrates every user's signature (library "Signature": "{DisplayName}.png") and stamp ("teeter", library "Teeter":
+        /// "{DisplayName} - English.png" / "{DisplayName} - Amharic.png"). The body is the array of AD users (UserDetails.json shape);
+        /// a file's user is found by its display name (also without Mr./Dr./... and by Name / Description). Files whose user is not
+        /// found, is ambiguous or whose name does not parse are reported and skipped. Each file is uploaded to MinIO
+        /// (signatures/{username}.png, stamps/{username}-{en|am}.png) and then reported to IAM (UserAssets:SignaturesUrl / StampsUrl),
+        /// which attaches it to the user; only files whose upload worked are reported. Files IAM passed or skipped are written to the
+        /// checkpoint (UserAssets:CheckpointFile) and skipped on the next run. Like the records migration, a real run appends to
+        /// user-assets-success.json / user-assets-errors.json / user-assets-runs.json in SharePoint:SuccessFilePath / ErrorFilePath / RunLogPath. A stamp of a user with several positions is attached to the first position IAM lists
+        /// for them (IAM's failure names them, the id is looked up with IamGroups:PositionLookupUrl and the row is resent with positionId).
+        /// dryRun=true (default) uploads and sends nothing and returns the parsing, the user matching and the exact IAM requests.
+        /// type = signature | teeter (empty = both). limit = only the first N files (0 = all).
+        /// </summary>
+        [HttpPost("user-signatures-teeters")]
+        public async Task<IActionResult> MigrateUserSignaturesAndTeeters(
+            [FromServices] UserAssetMigrationService userAssets,
+            [FromBody] List<UserAssetUserInput> users,
+            [FromQuery] string? type = null,
+            [FromQuery] bool dryRun = true,
+            [FromQuery] int limit = 0,
+            CancellationToken ct = default)
+        {
+            if (users == null || users.Count == 0)
+                return BadRequest(new { error = "Request body must be a non-empty array of users." });
+
+            try
+            {
+                return Ok(await userAssets.RunAsync(users, type, dryRun, limit, ct));
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
+            {
+                return BadRequest(new { error = ex.Message });
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "❌ User signatures/teeters migration failed");
+                return StatusCode(500, new { error = ex.Message });
+            }
+        }
+
+        /// <summary>
         /// Takes existing IAM groups (the array the IAM groups API returns), reads each group's members from the AD service
         /// and sends { "unitKey": unitKey, "groupKey": key, "usernames": [usernames + nested group keys] } to IamGroups:GroupMembersUrl,
         /// one request per group. unitKey is MinIO:UnitKey from appsettings. dryRun=true (default) sends nothing and returns the

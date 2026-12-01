@@ -1225,6 +1225,53 @@ public class SharePointService
         return filesResult;
     }
 
+    /// <summary>
+    /// Lists the files directly under a document library's root (name, server-relative url, size) without downloading them.
+    /// </summary>
+    public async Task<List<(string Name, string ServerRelativeUrl, long Size, DateTime? Created)>> ListLibraryFilesAsync(string libraryTitle)
+    {
+        var result = new List<(string, string, long, DateTime?)>();
+        var next = $"{_siteUrl.TrimEnd('/')}/_api/web/lists/getbytitle('{libraryTitle.Replace("'", "''")}')/RootFolder/Files" +
+                   "?$select=Name,ServerRelativeUrl,Length,TimeCreated&$top=500";
+
+        while (!string.IsNullOrEmpty(next))
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, next);
+            req.Headers.Add("Accept", "application/json;odata=nometadata");
+            using var res = await _client.SendAsync(req);
+            res.EnsureSuccessStatusCode();
+
+            using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+            foreach (var f in doc.RootElement.GetProperty("value").EnumerateArray())
+            {
+                var name = f.GetStringSafe("Name");
+                var url = f.GetStringSafe("ServerRelativeUrl");
+                if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(url)) continue;
+                long size = 0;
+                if (f.TryGetProperty("Length", out var len))
+                    _ = len.ValueKind == JsonValueKind.String ? long.TryParse(len.GetString(), out size) : len.TryGetInt64(out size);
+                DateTime? created = f.TryGetProperty("TimeCreated", out var tc) && tc.ValueKind == JsonValueKind.String &&
+                                    DateTime.TryParse(tc.GetString(), null, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out var dt) ? dt : null;
+                result.Add((name, url, size, created));
+            }
+
+            next = doc.RootElement.TryGetProperty("odata.nextLink", out var nl) ? nl.GetString() : null;
+        }
+
+        return result;
+    }
+
+    /// <summary>Downloads one file by its server-relative url.</summary>
+    public async Task<byte[]> DownloadFileAsync(string serverRelativeUrl)
+    {
+        var escaped = serverRelativeUrl.Replace("%", "%25").Replace("#", "%23").Replace("'", "''");
+        using var req = new HttpRequestMessage(HttpMethod.Get,
+            $"{_siteUrl.TrimEnd('/')}/_api/web/GetFileByServerRelativeUrl('{escaped}')/$value");
+        using var res = await _client.SendAsync(req);
+        res.EnsureSuccessStatusCode();
+        return await res.Content.ReadAsByteArrayAsync();
+    }
+
     private static string GetStringSafe(JsonElement element)
     {
         return element.ValueKind switch

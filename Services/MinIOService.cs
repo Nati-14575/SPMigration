@@ -230,6 +230,25 @@ public sealed class MinIOService
 
         return (main, atts);
     }
+    /// <summary>
+    /// Uploads one user asset (signature / stamp image) to a fixed object key inside the bucket, e.g. "signatures/abebe.kebede.png".
+    /// The same key overwrites the same object, so a re-run is safe. Returns the key.
+    /// </summary>
+    public async Task<string> UploadUserAssetAsync(string objectKey, byte[] bytes, string contentType, CancellationToken ct = default)
+    {
+        using var mem = new MemoryStream(bytes);
+        await _minio.PutObjectAsync(new PutObjectArgs()
+            .WithBucket(_bucket)
+            .WithObject(objectKey)
+            .WithStreamData(mem)
+            .WithObjectSize(mem.Length)
+            .WithContentType(contentType), ct);
+        return objectKey;
+    }
+
+    /// <summary>A username made safe to be part of an object key.</summary>
+    public string SafeKeyPart(string input) => SanitizeObjectName(input);
+
     private string SanitizeObjectName(string input)
     {
         // Replace unsupported chars with "-"
