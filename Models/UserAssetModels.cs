@@ -26,6 +26,9 @@ namespace SPMigration.Models
         public string DisplayName { get; set; } = string.Empty;   // "Mr. Israel Solomon" (parsed from the file name)
         public string? Language { get; set; }                     // en | am (teeter only)
         public DateTime? Created { get; set; }
+        /// <summary>"png" or "jpg" ("jpeg" is stored as "jpg").</summary>
+        public string Extension { get; set; } = "png";
+        public string ContentType => Extension == "png" ? "image/png" : "image/jpeg";
     }
 
     // ---- What is sent to the IAM migrate-signatures / migrate-stamps APIs (camelCase) ----

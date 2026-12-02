@@ -11,11 +11,10 @@ using SPMigration.Models;
 /// </summary>
 public class UserAssetMigrationService
 {
-    private static readonly Regex SignatureName = new(@"^(?<name>.+)\.png$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex SignatureName = new(@"^(?<name>.+)\.(?<ext>png|jpe?g)$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     // The name is everything before the last " - English" / " - Amharic", so names that contain a hyphen still work.
-    private static readonly Regex TeeterName = new(@"^(?<name>.+?)\s+-\s+(?<lang>English|Amharic)\.png$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex TeeterName = new(@"^(?<name>.+?)\s+-\s+(?<lang>English|Amharic)\.(?<ext>png|jpe?g)$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex Honorific = new(@"^(mr|mrs|ms|miss|dr|eng|prof|ato|w/ro|w/rt|wzt)\.?\s+", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    private const string PngContentType = "image/png";
 
     private sealed class Pending
     {
@@ -161,7 +160,7 @@ public class UserAssetMigrationService
                     try
                     {
                         var bytes = await _sharePoint.DownloadFileAsync(p.File.ServerRelativeUrl);
-                        await _minio.UploadUserAssetAsync(p.ObjectKey, bytes, PngContentType, ct);
+                        await _minio.UploadUserAssetAsync(p.ObjectKey, bytes, p.File.ContentType, ct);
                         p.Size = bytes.Length;
                         uploaded.Add(p);
                     }
@@ -287,20 +286,20 @@ public class UserAssetMigrationService
 
     // ---------------------------------------------------------------- object keys / IAM payloads
 
-    /// <summary>signatures/{username}.png, stamps/{username}-{en|am}.png: fixed, so a re-run overwrites and IAM answers "skipped".</summary>
+    /// <summary>signatures/{username}.{png|jpg}, stamps/{username}-{en|am}.{png|jpg}: fixed, so a re-run overwrites and IAM answers "skipped".</summary>
     private string ObjectKey(UserAssetFile f, string username)
     {
         var user = _minio.SafeKeyPart(username);
         return f.Type == UserAssetTypes.Signature
-            ? $"signatures/{user}.png"
-            : $"stamps/{user}-{f.Language}.png";
+            ? $"signatures/{user}.{f.Extension}"
+            : $"stamps/{user}-{f.Language}.{f.Extension}";
     }
 
     private static UserAssetBody BodyOf(Pending p) => new()
     {
         FileInfo = new UserAssetFileInfo
         {
-            FileName = p.ObjectKey, ContentType = PngContentType, Originalname = p.File.FileName, Size = p.Size
+            FileName = p.ObjectKey, ContentType = p.File.ContentType, Originalname = p.File.FileName, Size = p.Size
         },
         CreatedAt = p.File.Created,
         Locale = p.File.Type == UserAssetTypes.Teeter ? p.File.Language : null
@@ -343,8 +342,8 @@ public class UserAssetMigrationService
                 {
                     Type = type, File = name, Status = UserAssetStatus.Unparsed,
                     Error = type == UserAssetTypes.Signature
-                        ? "Expected \"{DisplayName}.png\"."
-                        : "Expected \"{DisplayName} - English.png\" or \"{DisplayName} - Amharic.png\"."
+                        ? "Expected \"{DisplayName}.png\" (or .jpg / .jpeg)."
+                        : "Expected \"{DisplayName} - English.png\" or \"{DisplayName} - Amharic.png\" (or .jpg / .jpeg)."
                 });
                 continue;
             }
@@ -352,6 +351,7 @@ public class UserAssetMigrationService
             into.Add(new UserAssetFile
             {
                 Type = type, FileName = name, ServerRelativeUrl = url, Size = size, Created = created, DisplayName = displayName,
+                Extension = m.Groups["ext"].Value.StartsWith("png", StringComparison.OrdinalIgnoreCase) ? "png" : "jpg",
                 Language = type == UserAssetTypes.Teeter
                     ? (m.Groups["lang"].Value.Equals("English", StringComparison.OrdinalIgnoreCase) ? "en" : "am")
                     : null
